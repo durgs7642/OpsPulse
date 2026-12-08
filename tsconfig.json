@@ -1,0 +1,12 @@
+{
+  "extends": "./tsconfig.base.json",
+  "files": [],
+  "references": [
+    { "path": "./shared" },
+    { "path": "./services/simulator" },
+    { "path": "./services/ingestion" },
+    { "path": "./services/incident-service" },
+    { "path": "./services/rca-worker" },
+    { "path": "./services/api" }
+  ]
+}
