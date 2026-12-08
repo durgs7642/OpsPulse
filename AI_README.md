@@ -32,8 +32,8 @@ Dependencies: `order -> payment -> auth`; `order -> inventory`.
 
 | Phase | Scope                            | Status      |
 | ----- | -------------------------------- | ----------- |
-| 0     | Setup                            | IN PROGRESS |
-| 1     | Infrastructure                   | NOT STARTED |
+| 0     | Setup                            | COMPLETE    |
+| 1     | Infrastructure                   | COMPLETE    |
 | 2     | Simulator                        | NOT STARTED |
 | 3     | Reliable Kafka pipeline          | NOT STARTED |
 | 4     | Anomaly detection and evaluation | NOT STARTED |
@@ -46,73 +46,73 @@ Dependencies: `order -> payment -> auth`; `order -> inventory`.
 
 ## 5. Current task
 
-Phase 0, Task 4 complete: added ignore rules and a secret-free environment
-template. Waiting for the user's `next` before Task 5 (final setup
-verification).
+Phase 1 complete: local Docker infrastructure, TimescaleDB schema, Kafka
+topics, shared database/Kafka helpers, and runbook have been verified. Waiting
+for the user's `next` before starting Phase 2.
 
 ## 6. Next steps
 
-Phase 0 task breakdown:
+Phase 0 complete: monorepo, TypeScript/tooling, shared Zod contracts,
+environment files, and verification. Phase 1 complete: Compose infra, DB
+schema, Kafka topics, shared DB/Kafka helpers, runbook, and full-stack checks.
 
-1. Monorepo folders and npm workspaces — complete.
-2. Strict TypeScript, ESLint, Prettier, and package scripts — complete.
-3. Shared Zod event schemas and TypeScript types — complete.
-4. `.gitignore` and `.env.example` — complete.
-5. Verify setup and finalize Phase 0 documentation — pending.
-
-Wait for the user's `next`; execute Task 5 only.
+On the user's `next`, list up to five Phase 2 tasks, execute Task 1 only, then
+wait for confirmation.
 
 ## 7. Repo map
 
-- `AI_README.md` — project brief, decisions, status, and handoff.
-- `package.json`, `package-lock.json` — private npm root, workspace scripts,
-  and tooling dependencies.
-- `tsconfig.json`, `tsconfig.base.json` — strict TypeScript project references
-  and shared compiler options.
-- `eslint.config.mjs`, `.prettierrc.json` — ESLint flat config and formatting
-  rules.
-- `.prettierignore` — excludes generated and dependency directories.
-- `.gitignore` — excludes dependencies, build output, local env files, and
-  model artifacts while retaining `.env.example`.
-- `.env.example` — lists placeholder development config values; no secret
-  values are included.
-- `shared/src/schemas.ts` — Zod event schemas and inferred event types.
-- `shared/src/index.ts` — public exports for shared schemas and types.
-- `shared/package.json` — Zod dependency and package export map.
-- `shared/`, `services/*/` — each Node workspace has a package `tsconfig.json`
-  and a placeholder `src/index.ts` so builds work before implementation.
-- `services/simulator/`, `services/ingestion/`,
-  `services/incident-service/`, `services/rca-worker/`, `services/api/` —
-  Node service workspaces.
-- `dashboard/` — created and intentionally empty for now.
-- `ml-worker/`, `db/`, `tests/`, `docs/` — created; contents pending.
+- Root: `AI_README.md`, npm manifests/scripts, TS configs, ESLint/Prettier,
+  `.gitignore`, `.env.example`.
+- Infra: `docker-compose.yml`; `db/init.sql`; `scripts/create-kafka-topics.mjs`.
+- Shared: `shared/src/{schemas,db,kafka,index}.ts`; Zod, `pg`, KafkaJS exports.
+- Node workspaces: `shared/` and `services/{simulator,ingestion,incident-service,rca-worker,api}/` (`src/index.ts` placeholders).
+- Other: `dashboard/` (empty); `ml-worker/`, `db/`, `tests/`, `docs/`.
 
 ## 8. How to run
 
-From the project root in PowerShell:
+From the project root in PowerShell, create `.env` from the example only if
+you do not already have a local config, then install and validate:
 
 ```powershell
-Copy-Item .env.example .env
+if (-not (Test-Path .\.env)) { Copy-Item .env.example .env }
+npm ci
 npm run build
 npm run typecheck
 npm run lint
 npm run format:check
+docker compose config --quiet
+docker compose up -d --wait
+docker compose ps
+npm run topics:create
 ```
 
-The copied `.env` is local-only and ignored by Git. These commands
-validate/build the TypeScript scaffolds; application runtime commands are not
-available yet.
+Verify database initialization and Kafka topics:
+
+```powershell
+docker compose exec -T timescaledb psql -U opspulse -d opspulse -c "\dt"
+docker compose exec -T timescaledb psql -U opspulse -d opspulse -c "SELECT hypertable_name FROM timescaledb_information.hypertables ORDER BY hypertable_name;"
+docker compose exec -T kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --describe
+```
+
+The SQL commands use `.env.example` database name/user defaults; substitute
+your `POSTGRES_DB` and `POSTGRES_USER` if changed. Kafka is reachable from host
+applications at `localhost:9092` and from containers at `kafka:29092`;
+TimescaleDB uses `POSTGRES_PORT` (5432 by default); Kafka UI is at
+`http://localhost:8080`. If the PostgreSQL host port is occupied, set
+`POSTGRES_PORT` to a free port and update the port in `DATABASE_URL` to match.
+Use `docker compose down` to stop containers while retaining named-volume
+data. `.env` is local-only and ignored by Git.
 
 ## 9. Env vars (names only)
 
-Planned names; confirm exact ownership and defaults when implementing services:
+Planned names; confirm ownership/defaults when implementing services:
 
-- `NODE_ENV`
-- `PORT`
-- `KAFKA_BROKERS`
-- `DATABASE_URL`
-- `ML_MODEL_PATH`
-- `LLM_API_KEY`
+- App: `NODE_ENV`, `PORT`, `KAFKA_BROKERS`, `DATABASE_URL`, `ML_MODEL_PATH`,
+  `LLM_API_KEY`.
+- Kafka: `KAFKA_IMAGE`, `KAFKA_PORT`, `KAFKA_ADVERTISED_HOST`,
+  `KAFKA_CLUSTER_ID`, `KAFKA_UI_IMAGE`, `KAFKA_UI_PORT`.
+- Database: `TIMESCALE_IMAGE`, `POSTGRES_DB`, `POSTGRES_USER`,
+  `POSTGRES_PASSWORD`, `POSTGRES_PORT`.
 
 `.env.example` contains placeholder values only. Keep real secret values in
 the local `.env`, which is ignored by Git.
@@ -120,8 +120,21 @@ the local `.env`, which is ignored by Git.
 ## 10. Kafka topics + message schemas
 
 Required topics: `metrics`, `logs`, `anomalies`, `incidents`,
-`metrics.dlq`, `logs.dlq`. Shared Zod schemas currently define payload shapes
-for the four event types; DLQ shape is still a proposal.
+`metrics.dlq`, `logs.dlq`. Create them after Kafka is healthy with
+`npm run topics:create`. The script is safe to rerun and uses replication
+factor 1 for the single-broker local stack.
+
+| Topic         | Partitions |
+| ------------- | ---------: |
+| `metrics`     |          3 |
+| `logs`        |          3 |
+| `anomalies`   |          1 |
+| `incidents`   |          1 |
+| `metrics.dlq` |          1 |
+| `logs.dlq`    |          1 |
+
+Shared Zod schemas currently define payload shapes for the four event types;
+DLQ shape is still a proposal.
 
 - `metrics` (`MetricEvent`): `{ eventId, time, service, cpu, memory, latencyMs, errorRate }`
 - `logs` (`LogEvent`): `{ eventId, time, service, level, message, traceId? }`
@@ -139,53 +152,65 @@ latency is non-negative milliseconds. Event schemas reject unknown fields.
 
 ## 11. DB schema
 
-Initial logical design only; migrations and retention policies are not yet
-defined:
+`db/init.sql` enables TimescaleDB and creates:
 
-- `metrics` hypertable: `observed_at` (time), `service`, `metric`, `value`,
-  `labels` (JSONB), and source/event identifier.
-- `logs` hypertable: `observed_at` (time), `service`, `level`, `message`,
-  `trace_id`, and source/event identifier.
-- `anomalies`: detection time, observed time, service, metric, value, score,
-  method, and related source identifier(s).
-- `incidents`: incident ID, opened/updated times, status, severity, services,
-  anomaly IDs/context, and RCA result (JSONB).
+- `metrics` hypertable: `time`, `event_id`, `service`, `cpu`, `memory`,
+  `latency_ms`, `error_rate`; composite primary key `(time, event_id)` for
+  idempotent inserts at a given event timestamp.
+- `logs` hypertable: `time`, `event_id`, `service`, `level`, `message`,
+  `trace_id`; composite primary key `(time, event_id)`.
+- `anomalies`: `anomaly_id`, detection/observation times, service, metric,
+  value, score, and detection method.
+- `incidents`: `incident_id`, service, start/end times, severity, status,
+  context JSONB, root cause, confidence, affected services, suggested fix,
+  and RCA status.
+- `ground_truth`: ID, service, fault type, and start/end times.
 
-Finalize keys, indexes, lifecycle, and incident-history normalization before
-writing migrations.
+The hypertable primary keys include the partitioning `time` column as required
+by TimescaleDB unique-index rules. Service/value/status fields have checks;
+indexes cover service/time lookups, incident status/severity, trace IDs, and
+JSONB context. Docker mounts this SQL as the Postgres entrypoint init script;
+it runs only when the database data directory is first initialized. To apply
+later schema changes to an existing database, use a migration rather than
+expecting the init script to rerun.
 
 ## 12. Decisions log
 
-- Use a private npm root with `shared` and `services/*` as npm workspaces;
-  keep `dashboard/` empty until its dedicated setup task.
-- Use strict TypeScript with NodeNext/ESM and project references so each Node
-  workspace compiles independently while the root can build/typecheck all.
-- Use ESLint's flat config with typescript-eslint and Prettier for consistent
-  linting and formatting; keep scripts at the repository root.
-- Keep Zod schemas in `@opspulse/shared` and derive TypeScript types with
-  `z.infer` to avoid runtime/type contract drift. Bound CPU/memory and error
-  rate according to their units; leave anomaly score unbounded because model
-  score scales can differ by detection method.
-- Include stable UUIDs on anomalies and incidents so incident `anomalyIds`
-  can refer to published anomaly records.
-- Ignore local env files, dependencies, build output, and joblib model
-  artifacts; keep `.env.example` tracked with safe placeholders only.
-- Use the requested service boundaries and flow: Kafka decouples telemetry
-  ingestion, detection, incident grouping, and RCA.
-- Use TimescaleDB for time-indexed telemetry; keep incident state queryable in
-  PostgreSQL.
-- Validate API/RCA contracts with Zod; the Python ML worker remains Python and
-  does not use FastAPI.
-- Combine an interpretable z-score baseline with Isolation Forest, and evaluate
-  detection quality rather than presenting the model alone as proof.
-- Topic payloads and DB entities in this initial document are proposals, not
-  frozen compatibility guarantees.
+- Use private npm workspaces, strict NodeNext TypeScript project references,
+  ESLint, and Prettier; keep `dashboard/` empty until its phase.
+- Derive TypeScript contracts from shared Zod schemas. Bound telemetry values
+  by units, use stable UUIDs for anomaly/incident links, and leave model scores
+  unbounded because scoring scales differ.
+- Timescale hypertable keys include time and `event_id`, enabling retry-safe
+  inserts while meeting unique-index rules. Index service/time and incident
+  status/severity/context queries.
+- Create local Kafka topics with `--if-not-exists`, RF=1, three partitions for
+  telemetry, and one for derived/DLQ streams. Use service keys where applicable.
+- Build the DB pool from `DATABASE_URL` and KafkaJS client from
+  comma-separated `KAFKA_BROKERS`; fail fast on missing config and leave
+  connect/disconnect lifecycle to each service.
+- Kafka decouples ingestion, detection, grouping, and RCA; Timescale stores
+  telemetry and PostgreSQL stores incidents. ML combines z-score and Isolation
+  Forest and must be evaluated; Python worker uses no FastAPI.
+- Topic/DB contracts are initial proposals. Keep secrets out of source control;
+  ignore local env, dependencies, build output, and model artifacts.
 
 ## 13. Known issues
 
 - Service entrypoints remain placeholders; no application pipeline, test
   suite, or deployment exists yet. The local verification runtime was Node
   22.17.0; the requested Node 20 runtime has not been tested.
+- Docker's init script runs only for a fresh data directory; later schema
+  changes need migrations. The SQL was runtime-tested in a disposable
+  TimescaleDB container, not the persistent Compose service.
+- Kafka 3.9 emits informational metric-name collision warnings for the
+  required dotted `.dlq` topic names; topic creation succeeds.
+- Shared DB/Kafka factories are implemented but have not yet been wired into
+  application services or tested through long-lived service lifecycles.
+- A PostgreSQL process already listens on host port 5432 in this environment;
+  host clients using `localhost:5432` reached a server that rejected the
+  Compose credentials. Set `POSTGRES_PORT` and the matching `DATABASE_URL`
+  port to an available host port for local Node clients.
 - `.env.example` variable ownership and defaults are provisional; confirm
   service-specific configuration as infrastructure is implemented.
 - Topic payloads, database details, service configuration, and evaluation
@@ -193,24 +218,31 @@ writing migrations.
 
 ## 14. Results and metrics (for resume)
 
-No application performance results yet. TypeScript build and ESLint passed
-after adding schemas; runtime schema smoke checks accepted valid event payloads
-and rejected CPU 101. Typecheck/format checks passed in Task 2; rerun as needed
-after later setup changes. npm audit reported 0 vulnerabilities at install
-time. Record measured application results and reproducible load conditions
-here.
+No application performance results yet. Phase 0 build, typecheck, lint,
+format, workspace imports, and metric validation passed; install audit reported
+0 vulnerabilities. Checks used Node 22.17.0 (Node 20 untested). Phase 1 SQL
+created five tables/two hypertables; duplicate `(time, event_id)` inserts
+leave one row. Full Compose verification: Kafka and TimescaleDB healthy, Kafka
+UI HTTP 200, all five tables/two hypertables present, and six topics with
+expected partitions (3 for metrics/logs; 1 for others). Shared helper config
+smoke checks passed; the Kafka helper also connected live and listed all six
+topics. Host PostgreSQL Pool connection was blocked because a local PostgreSQL
+process owns port 5432; in-container DB verification passed. Stack remains
+running. No application performance metrics measured.
 
 ## 15. Session log (latest first, max 10 entries)
 
-- 2026-12-06 — Phase 0 Task 4: added ignore rules and placeholder environment
-  template. Task 5 is next.
-- 2026-12-06 — Phase 0 Task 3: added Zod schemas/types and public package
-  exports. Build, lint, and runtime payload smoke checks passed; waiting for
-  Task 4.
-- 2026-12-06 — Phase 0 Task 2: added strict TS project configs, ESLint,
-  Prettier, root scripts, and placeholder TS entrypoints. Build, typecheck,
-  lint, and format checks passed; waiting for `next` to start Task 3.
-- 2026-12-06 — Phase 0 Task 1: added npm workspace root, service/shared
-  manifests, and requested directory skeleton. Phase 0 remains in progress;
-  Task 2 was next.
-- 2026-12-06 — Created the initial project brief and handoff before setup work.
+- 2026-12-08 — Phase 1 complete: full stack, DB schema, Kafka topics, and
+  runbook verified, including live Kafka helper connection; host port 5432
+  conflict documented.
+- 2026-12-08 — Task 4: added shared PostgreSQL pool and KafkaJS factories;
+  configuration checks passed.
+- 2026-12-08 — Task 3: added repeat-safe topic script and corrected Kafka
+  healthcheck CLI path; live topic/partition checks passed.
+- 2026-12-08 — Task 2: added TimescaleDB tables, hypertables, constraints,
+  indexes, and Compose initialization mount.
+- 2026-12-06 — Task 1: added Kafka KRaft, TimescaleDB, Kafka UI, env settings,
+  and healthchecks.
+- 2026-12-06 — Phase 0 complete: monorepo, tooling, shared schemas, ignore/env
+  files; build, lint, typecheck, formatting, and schema smoke checks passed.
+- 2026-12-06 — Created the initial project brief and handoff.
