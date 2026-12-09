@@ -1,0 +1,11 @@
+.git
+.env
+.env.*
+node_modules
+**/node_modules
+dist
+**/dist
+**/tsconfig.tsbuildinfo
+models
+**/*.joblib
+npm-debug.log*

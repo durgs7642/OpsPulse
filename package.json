@@ -8,7 +8,9 @@
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "test": "npm run build && node --test services/simulator/test/generators.test.mjs services/ingestion/test/ingestion.test.mjs",
+    "test": "npm run build && node --test services/simulator/test/generators.test.mjs services/ingestion/test/ingestion.test.mjs services/anomaly-detector/test/zscore.test.mjs",
+    "test:ingestion-failures": "node --env-file=.env scripts/test-ingestion-failures.mjs",
+    "anomaly-detector": "node --env-file=.env ./services/anomaly-detector/dist/index.js",
     "simulator": "node --env-file=.env ./services/simulator/dist/index.js",
     "topics:create": "node ./scripts/create-kafka-topics.mjs"
   },

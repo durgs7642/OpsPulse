@@ -36,7 +36,7 @@ export const AnomalyEventSchema = z
     observedAt: IsoTimestampSchema,
     value: z.number(),
     score: z.number(),
-    method: z.enum(['z-score', 'isolation-forest', 'ensemble']),
+    detector: z.enum(['zscore', 'iforest']),
   })
   .strict();
 

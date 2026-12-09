@@ -5,3 +5,8 @@ dist/
 .env.*
 !.env.example
 **/models/*.joblib
+**/models/*.json
+**/models/*.json.tmp
+ml-worker/data/*.csv*
+__pycache__/
+*.py[cod]

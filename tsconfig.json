@@ -4,6 +4,7 @@
   "references": [
     { "path": "./shared" },
     { "path": "./services/simulator" },
+    { "path": "./services/anomaly-detector" },
     { "path": "./services/ingestion" },
     { "path": "./services/incident-service" },
     { "path": "./services/rca-worker" },

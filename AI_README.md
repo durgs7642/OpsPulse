@@ -19,9 +19,10 @@ This file is the project source of truth and session handoff.
 ## 3. Architecture
 
 Simulator -> Kafka (`metrics`, `logs`) -> Node ingestion -> TimescaleDB.
-The Python ML worker consumes `metrics`, combines a z-score baseline with an
-Isolation Forest, then publishes `anomalies`. The incident service groups
-anomalies, determines severity, adds context, and publishes `incidents`.
+The TypeScript z-score detector consumes `metrics` and publishes `anomalies`;
+the Python Isolation Forest worker also consumes `metrics` and publishes
+`anomalies`. The incident service groups anomalies, determines severity, adds
+context, and publishes `incidents`.
 The RCA worker creates LLM-assisted, Zod-validated JSON. Fastify serves the
 API and WebSocket updates to the React dashboard.
 
@@ -35,8 +36,8 @@ Dependencies: `order -> payment -> auth`; `order -> inventory`.
 | 0     | Setup                            | COMPLETE    |
 | 1     | Infrastructure                   | COMPLETE    |
 | 2     | Simulator                        | COMPLETE    |
-| 3     | Reliable Kafka pipeline          | IN PROGRESS |
-| 4     | Anomaly detection and evaluation | NOT STARTED |
+| 3     | Reliable Kafka pipeline          | COMPLETE    |
+| 4     | Anomaly detection and evaluation | COMPLETE    |
 | 5     | Incident service                 | NOT STARTED |
 | 6     | LLM RCA                          | NOT STARTED |
 | 7     | API                              | NOT STARTED |
@@ -46,88 +47,121 @@ Dependencies: `order -> payment -> auth`; `order -> inventory`.
 
 ## 5. Current task
 
-Phase 3 Task 2 complete: ingestion validates Kafka events and bulk-inserts
-metrics/logs into TimescaleDB. Waiting for `next` to add reliability handling.
+Phase 4 complete: z-score and Isolation Forest detectors plus a ground-truth
+evaluation script are implemented and tested. Real evaluation capture remains
+pending; do not treat unit-test fixtures as measured detector performance.
 
 ## 6. Next steps
 
-Phase 0-2 are complete. Phase 3 Task 1-2 are complete. On `next`, implement
-Task 3: DLQ, backoff, and commits only after successful DB writes.
+On `next`, start Phase 5: incident service.
 
 ## 7. Repo map
 
-- Root: `AI_README.md`, npm manifests/scripts, TS configs, ESLint/Prettier,
-  `.gitignore`, `.env.example`.
-- Infra: `docker-compose.yml`; `db/init.sql`; `scripts/create-kafka-topics.mjs`.
-- Shared: `shared/src/{schemas,db,kafka,index}.ts`; Zod, `pg`, KafkaJS exports.
-- Node workspaces: `shared/` and `services/{simulator,ingestion,incident-service,rca-worker,api}/`; ingestion parser/writer in `services/ingestion/src/`.
-- Simulator: generators, faults, Kafka producer, and runner in `services/simulator/src/`.
-- Simulator support: `services/simulator/src/{random,ground-truth}.ts`.
-- Simulator tests: `services/simulator/test/generators.test.mjs` (Node test runner).
-- Ingestion tests: `services/ingestion/test/ingestion.test.mjs`.
-- Other: `dashboard/` (empty); `ml-worker/`, `db/`, `tests/`, `docs/`.
+- Root config/docs: `AI_README.md`, npm manifests, TS/ESLint/Prettier, `.gitignore`, `.env.example`, `docker-compose.yml`.
+- Infra/scripts: `db/init.sql`; Kafka topic and ingestion failure scripts under `scripts/`.
+- Detection: `services/anomaly-detector/src/`; `ml-worker/{export_data,features,train,worker,evaluate}.py` and `ml-worker/tests/`.
+- Shared/contracts: `shared/src/{schemas,db,kafka,index}.ts`; Zod, `pg`, KafkaJS.
+- Services: workspaces under `services/`; ingestion code in `services/ingestion/src/`.
+- Simulator: generators, faults, Kafka, ground-truth helpers under `services/simulator/src/`; tests in `services/simulator/test/`.
+- Containers: root `.dockerignore`; Node 20 images in simulator/ingestion; Python image in `ml-worker/`.
+- Other: `dashboard/` (empty); `tests/`, `docs/`.
 
 ## 8. How to run
 
-From the project root in PowerShell, create `.env` from the example only if
-you do not already have a local config, then install and validate:
+From PowerShell at the repo root, create `.env` only if missing, then install, validate, and start infra:
 
 ```powershell
 if (-not (Test-Path .\.env)) { Copy-Item .env.example .env }
-npm ci
-npm run build
-npm run typecheck
-npm run lint
-npm run format:check
-npm test
-docker compose config --quiet
-docker compose up -d --wait
-docker compose ps
-npm run topics:create
+npm ci; npm run build; npm run typecheck; npm run lint; npm run format:check; npm test
+docker compose config --quiet; docker compose up -d --wait kafka timescaledb kafka-ui
+npm run topics:create; docker compose up -d --build --wait simulator ingestion; docker compose ps
 ```
 
-Verify database initialization and Kafka topics:
+Verify DB tables/hypertables and topics:
 
 ```powershell
-docker compose exec -T timescaledb psql -U opspulse -d opspulse -c "\dt"
-docker compose exec -T timescaledb psql -U opspulse -d opspulse -c "SELECT hypertable_name FROM timescaledb_information.hypertables ORDER BY hypertable_name;"
+docker compose exec -T timescaledb psql -U opspulse -d opspulse -c "\dt"; docker compose exec -T timescaledb psql -U opspulse -d opspulse -c "SELECT hypertable_name FROM timescaledb_information.hypertables ORDER BY hypertable_name;"
 docker compose exec -T timescaledb psql -U opspulse -d opspulse -c "SELECT service, fault_type, start_time, end_time FROM ground_truth ORDER BY start_time DESC LIMIT 10;"
 docker compose exec -T kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --describe
 ```
 
-The SQL commands use `.env.example` database name/user defaults; substitute
-your `POSTGRES_DB` and `POSTGRES_USER` if changed. Kafka is reachable from host
-applications at `localhost:9092` and from containers at `kafka:29092`;
-TimescaleDB uses `POSTGRES_PORT` (5432 by default); Kafka UI is at
-`http://localhost:8080`. If the PostgreSQL host port is occupied, set
-`POSTGRES_PORT` to a free port and update the port in `DATABASE_URL` to match.
-Use `docker compose down` to stop containers while retaining named-volume
-data. `.env` is local-only and ignored by Git.
+Use actual DB/user values if overridden. Kafka: `localhost:9092` from host,
+`kafka:29092` in containers; DB defaults to 5432 (update `POSTGRES_PORT` and
+`DATABASE_URL` if occupied); Kafka UI: `http://localhost:8080`. `docker compose down`
+retains named volumes; `.env` is ignored by Git.
 
-The simulator reads `EVENTS_PER_SEC` from `.env` (default `1`) and emits that
-many metric events and log events per service per second. It prints each batch
-and publishes to Kafka topics `metrics` and `logs` using service keys. Start
-Kafka and create topics first; normal fault mode also requires a healthy DB.
-Run `npm run simulator` and stop it with Ctrl+C. Build first with
-`npm run build`.
-Start ingestion with `npm run start --workspace=@opspulse/ingestion`.
-Faults default to random 1-3 minute intervals and last 1-3
-minutes; `FAULT_FREQUENCY_SECONDS` sets the mean interval (default 120, sampled
-between 50%-150%). Faulted services emit degraded metrics and matching ERROR
-logs. Payment cascades also degrade order. `SIMULATOR_SEED` reproduces values
-and metric/log IDs; fault IDs remain unique across runs. Run
-`npm run simulator -- --no-faults` to disable faults and DB access for clean
-training data; it still publishes events to Kafka. Normal fault mode requires
-reachable `DATABASE_URL` and inserts each started fault idempotently into
-`ground_truth`.
+Simulator emits `EVENTS_PER_SEC` metric and log events/service/second to Kafka.
+Normal mode requires DB and records each fault in `ground_truth`; faults last
+1-3 minutes (mean interval set by `FAULT_FREQUENCY_SECONDS`, default 120).
+Payment cascades degrade order; `SIMULATOR_SEED` reproduces telemetry IDs.
+Use `npm run simulator -- --no-faults` for clean capture without DB access.
+Containers use `kafka:29092`/`timescaledb:5432`; ingestion health and metrics
+are at `localhost:3001/health` and `/metrics`.
+
+After build/topics, run `npm run anomaly-detector` to consume metrics and
+publish anomalies. Z-score defaults: threshold 3, 10 baseline samples.
+
+Python 3.11 setup: `python -m pip install -r ml-worker/requirements.txt`.
+Capture 60-120 minutes of clean metrics by running simulator and exporter in
+separate terminals, then train and start the worker:
+
+```powershell
+npm run simulator -- --no-faults
+python ml-worker/export_data.py --duration-minutes 60 --output ml-worker/data/clean_metrics.csv
+python ml-worker/train.py --data ml-worker/data/clean_metrics.csv --model ml-worker/models/isolation-forest.joblib --contamination 0.01
+docker compose --profile ml up -d --build ml-worker
+```
+
+Training and live scoring share `ml-worker/features.py`. Python 3.11 tests:
+`docker compose --profile ml run --rm --no-deps --entrypoint python ml-worker -m unittest discover -s tests -v`.
+
+### Phase 4c evaluation
+
+Use a trained Isolation Forest model, then run `npm run anomaly-detector`,
+`docker compose --profile ml up -d ml-worker`, and `npm run simulator` in
+separate terminals. Record the UTC start and end of the run. Export the inputs
+from the project root (PowerShell):
+
+```powershell
+New-Item -ItemType Directory -Force ml-worker\data | Out-Null
+docker compose exec -T timescaledb psql -U opspulse -d opspulse -c "\copy (SELECT ground_truth_id, service, fault_type, start_time, end_time FROM public.ground_truth ORDER BY start_time) TO STDOUT WITH CSV HEADER" > ml-worker/data/ground_truth.csv
+docker compose exec -T kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic anomalies --from-beginning --timeout-ms 30000 > ml-worker/data/anomalies.jsonl
+```
+
+Compare using the actual inclusive start and exclusive end of the run (UTC):
+
+```powershell
+python ml-worker/evaluate.py --ground-truth ml-worker/data/ground_truth.csv --anomalies ml-worker/data/anomalies.jsonl --start-time 2026-12-09T20:00:00Z --end-time 2026-12-09T21:00:00Z --output ml-worker/data/evaluation.md
+```
+
+Replace the example timestamps with the experiment interval. TP is a fault episode detected at least once; FP is an anomaly outside all
+matching active faults; FN is an undetected episode. Precision = TP/(TP+FP),
+recall = TP/(TP+FN), F1 is their harmonic mean. Delay averages the first
+matching `detectedAt` minus fault start; `observedAt` is used for interval
+matching. Cascading payment faults also match
+`order`; fault intervals are `[start_time, end_time)`. Fault starts and anomaly
+times are filtered to `[start,end)`; duplicate anomaly IDs are removed. Higher
+precision/F1 and lower delay are favorable; low recall means missed faults.
+
+Run the failure suite after Kafka topics and TimescaleDB are ready:
+
+```powershell
+npm run test:ingestion-failures
+```
+
+The script tests restart, a 30-second DB outage, duplicates, and invalid-event
+DLQ handling with SQL checks. It uses an isolated consumer group, verifies DLQ
+headers, and restores prior simulator and ingestion states.
 
 ## 9. Env vars (names only)
 
 Environment variable names:
 
 - App: `NODE_ENV`, `PORT`, `KAFKA_BROKERS`, `DATABASE_URL`, `ML_MODEL_PATH`,
-  `LLM_API_KEY`, `INGESTION_GROUP_ID`, `EVENTS_PER_SEC`, `FAULT_FREQUENCY_SECONDS`,
-  `SIMULATOR_SEED`.
+  `LLM_API_KEY`, `INGESTION_GROUP_ID`, `INGESTION_PORT`,
+  `ANOMALY_DETECTOR_GROUP_ID`, `ZSCORE_THRESHOLD`, `ZSCORE_MIN_SAMPLES`,
+  `ML_WORKER_GROUP_ID`, `ML_CONTAMINATION`, `EVENTS_PER_SEC`,
+  `FAULT_FREQUENCY_SECONDS`, `SIMULATOR_SEED`.
 - Kafka: `KAFKA_IMAGE`, `KAFKA_PORT`, `KAFKA_ADVERTISED_HOST`,
   `KAFKA_CLUSTER_ID`, `KAFKA_UI_IMAGE`, `KAFKA_UI_PORT`.
 - Database: `TIMESCALE_IMAGE`, `POSTGRES_DB`, `POSTGRES_USER`,
@@ -157,7 +191,7 @@ DLQ shape is still a proposal.
 
 - `metrics` (`MetricEvent`): `{ eventId, time, service, cpu, memory, latencyMs, errorRate }`
 - `logs` (`LogEvent`): `{ eventId, time, service, level, message, traceId? }`
-- `anomalies` (`AnomalyEvent`): `{ schemaVersion: 1, anomalyId, detectedAt, service, metric, observedAt, value, score, method }`
+- `anomalies` (`AnomalyEvent`): `{ schemaVersion: 1, anomalyId, detectedAt, service, metric, observedAt, value, score, detector }` (`zscore` or `iforest`)
 - `incidents` (`Incident`): `{ schemaVersion: 1, incidentId, occurredAt, services, severity, anomalyIds, summary? }`
 - DLQ records: original payload plus `{ failedAt, sourceTopic, error }`
 
@@ -195,105 +229,62 @@ expecting the init script to rerun.
 
 ## 12. Decisions log
 
-- Use private npm workspaces, strict NodeNext TypeScript project references,
-  ESLint, and Prettier; keep `dashboard/` empty until its phase.
-- Derive TypeScript contracts from shared Zod schemas. Bound telemetry values
-  by units, use stable UUIDs for anomaly/incident links, and leave model scores
-  unbounded because scoring scales differ.
-- Timescale hypertable keys include time and `event_id`, enabling retry-safe
-  inserts while meeting unique-index rules. Index service/time and incident
-  status/severity/context queries.
-- Create local Kafka topics with `--if-not-exists`, RF=1, three partitions for
-  telemetry, and one for derived/DLQ streams. Use service keys where applicable.
-- Ingestion validates topic-specific Zod contracts and bulk inserts up to 100
-  events or flushes after 1 second; composite event keys make inserts idempotent.
-- Build the DB pool from `DATABASE_URL` and KafkaJS client from
-  comma-separated `KAFKA_BROKERS`; fail fast on missing config and leave
-  connect/disconnect lifecycle to each service.
-- Generate simulator metrics from per-service profiles with an injectable
-  random source, Gaussian noise, and UTC-aligned 24-hour sine wave; validate
-  event contracts through shared types. Native Node tests avoid a new test
-  dependency and run after the TypeScript workspace build.
-- Print simulator events as tagged JSON lines to stdout; the integer
-  `EVENTS_PER_SEC` rate applies to both metric and log events for each service
-  per one-second tick. Read `.env` with Node's `--env-file` flag and default
-  to one event of each type per service.
-- Sample fault start intervals uniformly between 1 and 3 minutes and durations
-  uniformly between 1 and 3 minutes. Memory leakage ramps linearly to a 35
-  percentage-point increase; latency and error faults raise their corresponding
-  metrics. A payment cascading failure degrades payment and its order dependent
-  and emits ERROR log evidence for both.
-- Use a seeded PRNG for telemetry, log/metric IDs, and fault selection when
-  `SIMULATOR_SEED` is set; keep fault IDs OS-generated so DB primary keys stay
-  unique across repeated seeded runs. In no-fault mode, skip scheduling and DB.
-  Persist started faults with `ON CONFLICT DO NOTHING` for retry idempotency.
-- Kafka decouples ingestion, detection, grouping, and RCA; Timescale stores
-  telemetry and PostgreSQL stores incidents. ML combines z-score and Isolation
-  Forest and must be evaluated; Python worker uses no FastAPI.
-- Topic/DB contracts are initial proposals. Keep secrets out of source control;
-  ignore local env, dependencies, build output, and model artifacts.
+- Use private npm workspaces, strict NodeNext project references, ESLint, and
+  Prettier; derive TypeScript contracts from shared Zod schemas.
+- Bound telemetry by units; use UUID links and Timescale keys `(time,event_id)`
+  for idempotent inserts. Index service/time and incident query fields.
+- Create Kafka topics idempotently (RF=1, three telemetry partitions, one for
+  derived/DLQ); key events by service where applicable.
+- Ingestion validates by topic, inserts batches of 100 or 1 second, and uses
+  composite keys for idempotency. Disable auto-commit; commit contiguous
+  partition offsets only after DB transaction success or DLQ publication.
+  Retry DB failures indefinitely with 250 ms-5 s exponential full jitter and
+  heartbeat between retries; retain the original DLQ payload and add error headers.
+- Build DB/Kafka clients from env vars and fail fast on missing config; services
+  own their lifecycle. Node HTTP serves health/JSON metrics; health probes DB.
+- Use 60-second windows per service/metric for z-score and shared ML features.
+  Require 10 baseline samples; publish before offset commit. Standardize ML
+  features and store contamination/threshold metadata beside the model.
+- Evaluate detectors over explicit UTC intervals; measure fault-episode recall,
+  unmatched-alert false positives, and event-time delay.
+- Build simulator/ingestion as Node 20 multi-stage images; exclude local env,
+  dependencies, generated output, and model files from Docker contexts.
+- Generate schema-valid telemetry with Gaussian noise, UTC daily seasonality,
+  injectable randomness, and dependency-free Node tests. `EVENTS_PER_SEC`
+  configures metric/log rates; use Node `--env-file` for local config.
+- Sample fault intervals/durations uniformly from 1-3 minutes. Memory faults
+  ramp by 35 percentage points; payment cascades degrade order and emit ERROR
+  evidence. Seed telemetry/fault choices, but keep fault IDs unique; no-fault
+  mode skips scheduling/DB, and ground-truth writes are idempotent.
+- Kafka decouples ingestion, detection, grouping, and RCA; ML combines z-score
+  and Isolation Forest. Python worker uses no FastAPI. Keep secrets out of Git.
 
 ## 13. Known issues
 
-- Runtime services beyond simulator/ingestion and deployment remain
-  unimplemented. Host PostgreSQL may occupy 5432; this machine uses 55439.
-  Node 20 remains untested.
-- Docker's init script runs only for a fresh data directory; later schema
-  changes need migrations. The SQL was runtime-tested in a disposable
-  TimescaleDB container, not the persistent Compose service.
-- Kafka 3.9 emits informational metric-name collision warnings for the
-  required dotted `.dlq` topic names; topic creation succeeds.
-- Ingestion currently leaves Kafka offsets uncommitted; Task 3 must add
-  DB-acknowledged manual commits, DLQ handling, and exponential retries.
-- `.env.example` variable ownership and defaults are provisional; confirm
-  service-specific configuration as infrastructure is implemented.
-- Topic payloads, database details, service configuration, and evaluation
-  criteria need validation during their respective phases.
+- Incident/RCA/API/dashboard and deployment remain; PostgreSQL 5432 may conflict; Node 20 is untested.
+- Docker init SQL runs only for fresh data directories; later changes need migrations.
+- Kafka 3.9 warns on dotted `.dlq` metrics; topics still create. Metrics are process-local.
+- `.env.example` defaults are provisional; confirm per-service config as phases proceed.
+- No real clean-data training/evaluation run or real precision/recall/F1/false-alert/delay measurements yet.
 
 ## 14. Results and metrics (for resume)
 
-No application performance results yet. Phase 0 build, typecheck, lint,
-format, workspace imports, and metric validation passed; install audit reported
-0 vulnerabilities. Checks used Node 22.17.0 (Node 20 untested). Phase 1 SQL
-created five tables/two hypertables; duplicate `(time, event_id)` inserts
-leave one row. Full Compose verification: Kafka and TimescaleDB healthy, Kafka
-UI HTTP 200, all five tables/two hypertables present, and six topics with
-expected partitions (3 for metrics/logs; 1 for others). Shared helper config
-smoke checks passed; the Kafka helper also connected live and listed all six
-topics. Host PostgreSQL Pool connection was blocked because a local PostgreSQL
-process owns port 5432; in-container DB verification passed. Task 5 used
-temporary port 55439 for the live writer check, then stopped TimescaleDB.
-Phase 2: 18 generator/runner/fault/config/DB-writer tests, build,
-typecheck, lint, and format checks pass. A live TimescaleDB transaction verified
-the writer and duplicate insert handling; it rolled back cleanly. No application
-performance metrics measured.
-Phase 3 Task 1: build and 18 simulator tests pass; lint and format checks pass.
-A live simulator run delivered metric and log JSON records to Kafka; consumed
-records showed service-name keys and payload `eventId` values.
-Phase 3 Task 2: build/typecheck/lint/format; 24 tests pass. Ingestion first
-inserted 12 rows/topic; replay inserted 0; SQL confirmed 12 unique keys each.
+No application performance results yet. Node 22.17 checks pass (Node 20
+untested); install audit: 0 vulnerabilities. Phases 1-2 verified; Phase 3
+restart/DB outage/duplicate tests pass (12 rows/topic with replay inserting 0;
+164 consumed, 159 inserted, 40 batches; 80 metrics/logs survived restart, 10
+each survived 30s DB outage). Phase 4a: 37 tests and live z-score anomaly;
+Phase 4b: Python 3.11 image and 8 tests pass. Phase 4c: evaluator tests cover
+faults, cascade, false alerts, delay, validation and replay dedup. Real capture
+and detector metrics remain pending.
 
 ## 15. Session log (latest first, max 10 entries)
 
-- 2026-12-09 — Phase 3 Task 2: added Zod-validated Kafka consumption and
-  100-event/1-second bulk inserts; 24 tests pass and live DB insertion verified.
-- 2026-12-09 — Phase 3 Task 1: added KafkaJS simulator producer with per-topic
-  tick batches, service keys, and event IDs; build, 18 tests, lint, formatting,
-  and live broker delivery verified.
-- 2026-12-09 — Resolved simulator DB authentication: local PostgreSQL owned
-  host port 5432, so Compose and the host client used conflicting routes.
-  Updated the existing role password to match local `.env`, moved both DB port
-  settings to 55439, preserved the database volume, and verified host login.
-- 2026-12-09 — Phase 2 complete: all simulator tasks verified; 18 tests pass,
-  and live ground-truth persistence/idempotency passed in a rolled-back DB test.
-- 2026-12-09 — Phase 2 Task 4: added seeded randomness, `--no-faults`,
-  configurable fault interval, and idempotent ground-truth inserts; 18 tests pass.
-- 2026-12-09 — Phase 2 Task 3: added randomized 1-3 minute faults, metric
-  degradation, matching ERROR logs, and payment-to-order cascade; 12 tests pass.
-- 2026-12-09 — Phase 2 Task 2: added one-second console runner and validated
-  `EVENTS_PER_SEC`; eight tests and repository checks passed.
-- 2026-12-08 — Phase 2 Task 1: added typed metric/log generators with Gaussian
-  noise and daily seasonality; five tests and repository checks passed.
-- 2026-12-08 — Phase 1 complete: full stack, DB schema, Kafka topics, and
-  runbook verified, including live Kafka helper connection; host port 5432
-  conflict documented.
+- 2026-12-09 — Phase 4c: evaluator and 8 new tests; no real capture yet.
+- 2026-12-09 — Phase 4b: ML exporter, shared features, training and worker; 8 tests pass.
+- 2026-12-09 — Phase 4a: rolling z-score; 37 tests and live Kafka smoke pass.
+- 2026-12-09 — Phase 3 Task 6: failure test suite and SQL assertions pass.
+- 2026-12-09 — Phase 3 Task 5: Node images and live Compose smoke pass.
+- 2026-12-09 — Phase 3 Task 4: health/metrics; 32 tests and DB health pass.
+- 2026-12-09 — Phase 3 Task 3: DLQ, retries, manual commits; 29 tests pass.
+- 2026-12-09 — Phase 3 Tasks 1-2: producer/validation/batching; 24 tests pass.

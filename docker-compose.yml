@@ -65,6 +65,67 @@ services:
     ports:
       - '${KAFKA_UI_PORT:-8080}:8080'
 
+  simulator:
+    build:
+      context: .
+      dockerfile: services/simulator/Dockerfile
+    depends_on:
+      kafka:
+        condition: service_healthy
+      timescaledb:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: 'postgresql://${POSTGRES_USER:-opspulse}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@timescaledb:5432/${POSTGRES_DB:-opspulse}'
+      EVENTS_PER_SEC: ${EVENTS_PER_SEC:-1}
+      FAULT_FREQUENCY_SECONDS: ${FAULT_FREQUENCY_SECONDS:-120}
+      KAFKA_BROKERS: kafka:29092
+      SIMULATOR_SEED: ${SIMULATOR_SEED:-}
+
+  ingestion:
+    build:
+      context: .
+      dockerfile: services/ingestion/Dockerfile
+    depends_on:
+      kafka:
+        condition: service_healthy
+      timescaledb:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: 'postgresql://${POSTGRES_USER:-opspulse}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@timescaledb:5432/${POSTGRES_DB:-opspulse}'
+      INGESTION_GROUP_ID: ${INGESTION_GROUP_ID:-opspulse-ingestion}
+      INGESTION_PORT: ${INGESTION_PORT:-3001}
+      KAFKA_BROKERS: kafka:29092
+    ports:
+      - '${INGESTION_PORT:-3001}:${INGESTION_PORT:-3001}'
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:${INGESTION_PORT:-3001}/health').then((response) => process.exit(response.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  ml-worker:
+    profiles: ['ml']
+    build:
+      context: .
+      dockerfile: ml-worker/Dockerfile
+    depends_on:
+      kafka:
+        condition: service_healthy
+    environment:
+      KAFKA_BROKERS: kafka:29092
+      ML_MODEL_PATH: /app/models/isolation-forest.joblib
+      ML_WORKER_GROUP_ID: ${ML_WORKER_GROUP_ID:-opspulse-iforest}
+    volumes:
+      - ./ml-worker/models:/app/models:ro
+    restart: on-failure
+
 volumes:
   kafka_data:
   timescaledb_data:
