@@ -8,6 +8,8 @@
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
+    "test": "npm run build && node --test services/simulator/test/generators.test.mjs services/ingestion/test/ingestion.test.mjs",
+    "simulator": "node --env-file=.env ./services/simulator/dist/index.js",
     "topics:create": "node ./scripts/create-kafka-topics.mjs"
   },
   "workspaces": [
