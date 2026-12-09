@@ -110,6 +110,54 @@ services:
       retries: 3
       start_period: 10s
 
+  incident-service:
+    build:
+      context: .
+      dockerfile: services/incident-service/Dockerfile
+    depends_on:
+      kafka:
+        condition: service_healthy
+      timescaledb:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: 'postgresql://${POSTGRES_USER:-opspulse}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@timescaledb:5432/${POSTGRES_DB:-opspulse}'
+      INCIDENT_GROUP_ID: ${INCIDENT_GROUP_ID:-opspulse-incident-service}
+      INCIDENT_SILENCE_MINUTES: ${INCIDENT_SILENCE_MINUTES:-5}
+      KAFKA_BROKERS: kafka:29092
+
+  ollama:
+    image: ollama/ollama:latest
+    profiles: ['rca']
+    volumes:
+      - ollama_data:/root/.ollama
+    healthcheck:
+      test: ['CMD', 'ollama', 'list']
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  rca-worker:
+    profiles: ['rca']
+    build:
+      context: .
+      dockerfile: services/rca-worker/Dockerfile
+    depends_on:
+      kafka:
+        condition: service_healthy
+      timescaledb:
+        condition: service_healthy
+      ollama:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: 'postgresql://${POSTGRES_USER:-opspulse}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@timescaledb:5432/${POSTGRES_DB:-opspulse}'
+      KAFKA_BROKERS: kafka:29092
+      RCA_GROUP_ID: ${RCA_GROUP_ID:-opspulse-rca-worker}
+      RCA_TIMEOUT_MS: ${RCA_TIMEOUT_MS:-30000}
+      LLM_BASE_URL: http://ollama:11434/v1
+      LLM_MODEL: ${LLM_MODEL:-llama3.2:3b}
+    restart: on-failure
+
   ml-worker:
     profiles: ['ml']
     build:
@@ -129,3 +177,4 @@ services:
 volumes:
   kafka_data:
   timescaledb_data:
+  ollama_data:

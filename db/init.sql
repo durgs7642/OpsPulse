@@ -72,7 +72,7 @@ CREATE TABLE IF NOT EXISTS public.incidents (
     confidence DOUBLE PRECISION CHECK (confidence BETWEEN 0 AND 1),
     affected_services TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[],
     suggested_fix TEXT,
-    rca_status TEXT NOT NULL DEFAULT 'pending' CHECK (rca_status IN ('pending', 'in_progress', 'completed', 'failed')),
+    rca_status TEXT NOT NULL DEFAULT 'pending' CHECK (rca_status IN ('pending', 'in_progress', 'done', 'failed')),
     CHECK (end_time >= start_time)
 );
 

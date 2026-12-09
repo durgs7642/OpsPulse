@@ -2,5 +2,13 @@
   "name": "@opspulse/rca-worker",
   "version": "0.1.0",
   "private": true,
-  "type": "module"
+  "type": "module",
+  "scripts": {
+    "start": "node --env-file=../../.env ./dist/index.js",
+    "evaluate": "node --env-file=../../.env ./dist/evaluate.js"
+  },
+  "dependencies": {
+    "@opspulse/shared": "0.1.0",
+    "openai": "^5.20.0"
+  }
 }

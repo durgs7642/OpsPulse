@@ -38,8 +38,8 @@ Dependencies: `order -> payment -> auth`; `order -> inventory`.
 | 2     | Simulator                        | COMPLETE    |
 | 3     | Reliable Kafka pipeline          | COMPLETE    |
 | 4     | Anomaly detection and evaluation | COMPLETE    |
-| 5     | Incident service                 | NOT STARTED |
-| 6     | LLM RCA                          | NOT STARTED |
+| 5     | Incident service                 | COMPLETE    |
+| 6     | LLM RCA                          | COMPLETE    |
 | 7     | API                              | NOT STARTED |
 | 8     | Dashboard                        | NOT STARTED |
 | 9     | Alerts, load test, CI, deploy    | NOT STARTED |
@@ -47,19 +47,20 @@ Dependencies: `order -> payment -> auth`; `order -> inventory`.
 
 ## 5. Current task
 
-Phase 4 complete: z-score and Isolation Forest detectors plus a ground-truth
-evaluation script are implemented and tested. Real evaluation capture remains
-pending; do not treat unit-test fixtures as measured detector performance.
+Phase 6 is implemented and verified with mocked tests and a successful Docker
+build. Live RCA accuracy still needs measurement against captured ground truth;
+do not treat mock-test fixtures as measured RCA accuracy.
 
 ## 6. Next steps
 
-On `next`, start Phase 5: incident service.
+Phase 7: build the API that exposes incidents and validated RCA results.
 
 ## 7. Repo map
 
 - Root config/docs: `AI_README.md`, npm manifests, TS/ESLint/Prettier, `.gitignore`, `.env.example`, `docker-compose.yml`.
 - Infra/scripts: `db/init.sql`; Kafka topic and ingestion failure scripts under `scripts/`.
 - Detection: `services/anomaly-detector/src/`; `ml-worker/{export_data,features,train,worker,evaluate}.py` and `ml-worker/tests/`.
+- Incident grouping/context: `services/incident-service/src/`.
 - Shared/contracts: `shared/src/{schemas,db,kafka,index}.ts`; Zod, `pg`, KafkaJS.
 - Services: workspaces under `services/`; ingestion code in `services/ingestion/src/`.
 - Simulator: generators, faults, Kafka, ground-truth helpers under `services/simulator/src/`; tests in `services/simulator/test/`.
@@ -100,6 +101,36 @@ are at `localhost:3001/health` and `/metrics`.
 
 After build/topics, run `npm run anomaly-detector` to consume metrics and
 publish anomalies. Z-score defaults: threshold 3, 10 baseline samples.
+
+Run `npm run incident-service` to consume anomalies, group same-service events
+within 2 minutes, and publish incident updates. Silence closure defaults to 5
+minutes and is configurable with `INCIDENT_SILENCE_MINUTES`. Context includes
+five-minute metrics and a preceding baseline window, error-log counts, and
+dependency health. The transactional outbox and anomaly primary key support
+restart-safe incident creation and publication.
+
+### Phase 6: local LLM RCA
+
+The RCA worker consumes `incidents`, loads the database context plus the top
+10 error groups and anomaly timeline, and calls a local Ollama model through
+the OpenAI SDK compatibility API. It makes no paid API calls. Install Ollama,
+then start Kafka/TimescaleDB and the Ollama container:
+
+```powershell
+docker compose up -d --wait kafka timescaledb
+docker compose --profile rca up -d ollama
+docker compose exec ollama ollama pull llama3.2:3b
+docker compose up -d --build incident-service
+docker compose --profile rca up -d --build rca-worker
+```
+
+The RCA worker validates JSON and retries invalid responses twice. Failed LLM
+jobs remain persisted with exponential retry backoff; successful results set
+`rca_status='done'`. Set `LLM_MODEL`, `RCA_TIMEOUT_MS`, and `RCA_GROUP_ID` to
+adjust local model, timeout, and consumer group. `npm run rca-evaluate -- 20`
+runs RCA against up to 20 recent ground-truth faults with matching incidents
+and prints label-match accuracy and examples. Evaluation accuracy has not yet
+been measured against a completed live run.
 
 Python 3.11 setup: `python -m pip install -r ml-worker/requirements.txt`.
 Capture 60-120 minutes of clean metrics by running simulator and exporter in
@@ -158,8 +189,10 @@ headers, and restores prior simulator and ingestion states.
 Environment variable names:
 
 - App: `NODE_ENV`, `PORT`, `KAFKA_BROKERS`, `DATABASE_URL`, `ML_MODEL_PATH`,
-  `LLM_API_KEY`, `INGESTION_GROUP_ID`, `INGESTION_PORT`,
+  `LLM_BASE_URL`, `LLM_MODEL`, `RCA_TIMEOUT_MS`, `RCA_GROUP_ID`,
+  `INGESTION_GROUP_ID`, `INGESTION_PORT`,
   `ANOMALY_DETECTOR_GROUP_ID`, `ZSCORE_THRESHOLD`, `ZSCORE_MIN_SAMPLES`,
+  `INCIDENT_GROUP_ID`, `INCIDENT_SILENCE_MINUTES`,
   `ML_WORKER_GROUP_ID`, `ML_CONTAMINATION`, `EVENTS_PER_SEC`,
   `FAULT_FREQUENCY_SECONDS`, `SIMULATOR_SEED`.
 - Kafka: `KAFKA_IMAGE`, `KAFKA_PORT`, `KAFKA_ADVERTISED_HOST`,
@@ -247,6 +280,8 @@ expecting the init script to rerun.
   features and store contamination/threshold metadata beside the model.
 - Evaluate detectors over explicit UTC intervals; measure fault-episode recall,
   unmatched-alert false positives, and event-time delay.
+- Group incidents by service and two-minute event-time gaps; persist anomaly
+  deduplication, incident context, and Kafka publication outbox transactionally.
 - Build simulator/ingestion as Node 20 multi-stage images; exclude local env,
   dependencies, generated output, and model files from Docker contexts.
 - Generate schema-valid telemetry with Gaussian noise, UTC daily seasonality,
@@ -266,6 +301,7 @@ expecting the init script to rerun.
 - Kafka 3.9 warns on dotted `.dlq` metrics; topics still create. Metrics are process-local.
 - `.env.example` defaults are provisional; confirm per-service config as phases proceed.
 - No real clean-data training/evaluation run or real precision/recall/F1/false-alert/delay measurements yet.
+- Live RCA evaluation accuracy remains unmeasured until a ground-truth run is captured.
 
 ## 14. Results and metrics (for resume)
 
@@ -280,6 +316,8 @@ and detector metrics remain pending.
 
 ## 15. Session log (latest first, max 10 entries)
 
+- 2026-12-09 — Phase 6: local Ollama RCA worker, persisted retries, evaluator, 4 mocked tests; image build passes.
+- 2026-12-09 — Phase 5: incident grouping, severity, context, outbox, container, and tests.
 - 2026-12-09 — Phase 4c: evaluator and 8 new tests; no real capture yet.
 - 2026-12-09 — Phase 4b: ML exporter, shared features, training and worker; 8 tests pass.
 - 2026-12-09 — Phase 4a: rolling z-score; 37 tests and live Kafka smoke pass.
