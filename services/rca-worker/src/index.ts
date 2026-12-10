@@ -177,7 +177,7 @@ async function processDueJobs(
 export async function startRcaWorker(
   injectedClient?: LlmClient,
 ): Promise<() => Promise<void>> {
-  const timeoutMs = configNumber('RCA_TIMEOUT_MS', 30_000);
+  const timeoutMs = configNumber('RCA_TIMEOUT_MS', 300_000);
   const client =
     injectedClient ??
     (await createLocalOllamaClient(

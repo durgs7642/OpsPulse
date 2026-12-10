@@ -2,6 +2,7 @@ CREATE EXTENSION IF NOT EXISTS timescaledb;
 
 CREATE TABLE IF NOT EXISTS public.metrics (
     time TIMESTAMPTZ NOT NULL,
+    inserted_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     event_id UUID NOT NULL,
     service TEXT NOT NULL CHECK (service IN ('auth', 'payment', 'order', 'inventory')),
     cpu DOUBLE PRECISION NOT NULL CHECK (cpu BETWEEN 0 AND 100),
@@ -22,6 +23,7 @@ CREATE INDEX IF NOT EXISTS metrics_service_time_idx
 
 CREATE TABLE IF NOT EXISTS public.logs (
     time TIMESTAMPTZ NOT NULL,
+    inserted_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     event_id UUID NOT NULL,
     service TEXT NOT NULL CHECK (service IN ('auth', 'payment', 'order', 'inventory')),
     level TEXT NOT NULL CHECK (level IN ('debug', 'info', 'warn', 'error')),
@@ -96,3 +98,13 @@ CREATE TABLE IF NOT EXISTS public.ground_truth (
 
 CREATE INDEX IF NOT EXISTS ground_truth_service_start_time_idx
     ON public.ground_truth (service, start_time DESC);
+
+CREATE TABLE IF NOT EXISTS public.incident_notifications (
+    incident_id UUID PRIMARY KEY,
+    severity TEXT NOT NULL CHECK (severity IN ('high', 'critical')),
+    status TEXT NOT NULL CHECK (status IN ('sending', 'pending', 'sent')),
+    attempts INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    sent_at TIMESTAMPTZ
+);

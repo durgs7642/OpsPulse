@@ -2,6 +2,7 @@ services:
   kafka:
     image: ${KAFKA_IMAGE:-apache/kafka:3.9.0}
     hostname: kafka
+    restart: unless-stopped
     environment:
       CLUSTER_ID: ${KAFKA_CLUSTER_ID:?Set KAFKA_CLUSTER_ID in .env}
       KAFKA_NODE_ID: '1'
@@ -36,6 +37,7 @@ services:
 
   timescaledb:
     image: ${TIMESCALE_IMAGE:-timescale/timescaledb:2.17.2-pg16}
+    restart: unless-stopped
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-opspulse}
       POSTGRES_USER: ${POSTGRES_USER:-opspulse}
@@ -69,6 +71,7 @@ services:
     build:
       context: .
       dockerfile: services/simulator/Dockerfile
+    restart: unless-stopped
     depends_on:
       kafka:
         condition: service_healthy
@@ -85,6 +88,7 @@ services:
     build:
       context: .
       dockerfile: services/ingestion/Dockerfile
+    restart: unless-stopped
     depends_on:
       kafka:
         condition: service_healthy
@@ -114,6 +118,7 @@ services:
     build:
       context: .
       dockerfile: services/incident-service/Dockerfile
+    restart: unless-stopped
     depends_on:
       kafka:
         condition: service_healthy
@@ -125,9 +130,78 @@ services:
       INCIDENT_SILENCE_MINUTES: ${INCIDENT_SILENCE_MINUTES:-5}
       KAFKA_BROKERS: kafka:29092
 
+  api:
+    build:
+      context: .
+      dockerfile: services/api/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      kafka:
+        condition: service_healthy
+      timescaledb:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: 'postgresql://${POSTGRES_USER:-opspulse}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@timescaledb:5432/${POSTGRES_DB:-opspulse}'
+      KAFKA_BROKERS: kafka:29092
+      PORT: '3000'
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173}
+    ports:
+      - '${API_PORT:-3000}:3000'
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:3000/health').then((response) => process.exit(response.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  dashboard:
+    build:
+      context: .
+      dockerfile: dashboard/Dockerfile
+      args:
+        VITE_API_BASE_URL: /api
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - '${DASHBOARD_PORT:-5173}:80'
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -q -O /dev/null http://127.0.0.1/ || exit 1']
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  alert-notifier:
+    profiles: ['alerts']
+    build:
+      context: .
+      dockerfile: services/alert-notifier/Dockerfile
+    depends_on:
+      kafka:
+        condition: service_healthy
+      timescaledb:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: 'postgresql://${POSTGRES_USER:-opspulse}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@timescaledb:5432/${POSTGRES_DB:-opspulse}'
+      KAFKA_BROKERS: kafka:29092
+      ALERT_GROUP_ID: ${ALERT_GROUP_ID:-opspulse-alert-notifier}
+      SLACK_WEBHOOK_URL: ${SLACK_WEBHOOK_URL:-}
+      SLACK_TIMEOUT_MS: ${SLACK_TIMEOUT_MS:-5000}
+    restart: on-failure
+
   ollama:
     image: ollama/ollama:latest
     profiles: ['rca']
+    ports:
+      - '127.0.0.1:11434:11434'
     volumes:
       - ollama_data:/root/.ollama
     healthcheck:
@@ -153,7 +227,7 @@ services:
       DATABASE_URL: 'postgresql://${POSTGRES_USER:-opspulse}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@timescaledb:5432/${POSTGRES_DB:-opspulse}'
       KAFKA_BROKERS: kafka:29092
       RCA_GROUP_ID: ${RCA_GROUP_ID:-opspulse-rca-worker}
-      RCA_TIMEOUT_MS: ${RCA_TIMEOUT_MS:-30000}
+      RCA_TIMEOUT_MS: ${RCA_TIMEOUT_MS:-300000}
       LLM_BASE_URL: http://ollama:11434/v1
       LLM_MODEL: ${LLM_MODEL:-llama3.2:3b}
     restart: on-failure

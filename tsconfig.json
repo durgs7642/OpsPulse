@@ -8,6 +8,7 @@
     { "path": "./services/incident-service" },
     { "path": "./services/ingestion" },
     { "path": "./services/rca-worker" },
-    { "path": "./services/api" }
+    { "path": "./services/api" },
+    { "path": "./services/alert-notifier" }
   ]
 }

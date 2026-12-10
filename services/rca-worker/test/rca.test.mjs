@@ -72,6 +72,21 @@ test('rejects invalid model output after three attempts', async () => {
   assert.equal(calls, 3);
 });
 
+test('returns a timeout immediately so the job backoff handles it', async () => {
+  let calls = 0;
+  const mock = {
+    async complete() {
+      calls += 1;
+      throw new Error('request timed out after 120000ms');
+    },
+  };
+  await assert.rejects(
+    analyzeIncident(mock, '{}', 120_000),
+    /LLM request failed on attempt 1: request timed out after 120000ms/,
+  );
+  assert.equal(calls, 1);
+});
+
 test('blocks non-local endpoints so this worker cannot call a paid API', async () => {
   await assert.rejects(
     createLocalOllamaClient('https://api.openai.com/v1'),

@@ -9,7 +9,7 @@ This file is the project source of truth and session handoff.
 
 ## 2. Tech stack
 
-- Node.js 20, TypeScript (strict), Fastify, Zod, WebSocket, KafkaJS
+- Node.js 20 for workers and Node.js 22 for the API and test tooling, TypeScript (strict), Fastify, Zod, WebSocket, KafkaJS
 - Python 3.11, scikit-learn Isolation Forest, joblib
 - Kafka, PostgreSQL + TimescaleDB
 - React, Vite, TypeScript, Recharts
@@ -40,32 +40,39 @@ Dependencies: `order -> payment -> auth`; `order -> inventory`.
 | 4     | Anomaly detection and evaluation | COMPLETE    |
 | 5     | Incident service                 | COMPLETE    |
 | 6     | LLM RCA                          | COMPLETE    |
-| 7     | API                              | NOT STARTED |
-| 8     | Dashboard                        | NOT STARTED |
-| 9     | Alerts, load test, CI, deploy    | NOT STARTED |
+| 7     | API                              | COMPLETE    |
+| 8     | Dashboard                        | COMPLETE    |
+| 9     | Alerts, load test, CI, deploy    | COMPLETE    |
 | 10    | Documentation                    | NOT STARTED |
 
 ## 5. Current task
 
-Phase 6 is implemented and verified with mocked tests and a successful Docker
-build. Live RCA accuracy still needs measurement against captured ground truth;
-do not treat mock-test fixtures as measured RCA accuracy.
+Phases 7-9 are implemented. Phase 9 adds opt-in Slack alerts with persisted
+dedupe, a Kafka-to-DB-to-API smoke test, a 70% core coverage gate, GitHub
+Actions, a repeatable load-test script, and the EC2 guide. The measured local
+run is 183 telemetry events/second at 403.19 ms p95 event-to-insert with zero
+consumer lag after the run; see Results and Metrics for scope and limits.
+Phase 6 runs locally; its latest 20-request evaluation found 7 matching
+incidents, 13 unmatched faults, and 1 correct label (14.3% of matched cases).
+This is incomplete data, not a model benchmark.
 
 ## 6. Next steps
 
-Phase 7: build the API that exposes incidents and validated RCA results.
+Phase 10: documentation.
 
 ## 7. Repo map
 
 - Root config/docs: `AI_README.md`, npm manifests, TS/ESLint/Prettier, `.gitignore`, `.env.example`, `docker-compose.yml`.
-- Infra/scripts: `db/init.sql`; Kafka topic and ingestion failure scripts under `scripts/`.
+- Infra/scripts: `db/init.sql`, additive SQL migrations, and smoke/load/failure scripts under `scripts/`.
 - Detection: `services/anomaly-detector/src/`; `ml-worker/{export_data,features,train,worker,evaluate}.py` and `ml-worker/tests/`.
 - Incident grouping/context: `services/incident-service/src/`.
 - Shared/contracts: `shared/src/{schemas,db,kafka,index}.ts`; Zod, `pg`, KafkaJS.
-- Services: workspaces under `services/`; ingestion code in `services/ingestion/src/`.
+- Services: workspaces under `services/`; API routes in `services/api/src/`; ingestion code in `services/ingestion/src/`.
 - Simulator: generators, faults, Kafka, ground-truth helpers under `services/simulator/src/`; tests in `services/simulator/test/`.
 - Containers: root `.dockerignore`; Node 20 images in simulator/ingestion; Python image in `ml-worker/`.
-- Other: `dashboard/` (empty); `tests/`, `docs/`.
+- Dashboard: `dashboard/` (React/Vite app, typed API client, nginx container).
+- Alerts: `services/alert-notifier/` (Kafka consumer, persistent incident dedupe, Slack webhook).
+- CI/deploy: `.github/workflows/ci.yml`; `docs/deployment-aws-ec2.md`.
 
 ## 8. How to run
 
@@ -102,6 +109,36 @@ are at `localhost:3001/health` and `/metrics`.
 After build/topics, run `npm run anomaly-detector` to consume metrics and
 publish anomalies. Z-score defaults: threshold 3, 10 baseline samples.
 
+Slack alerts are opt-in. Set `SLACK_WEBHOOK_URL` in the ignored `.env` file,
+then start `docker compose --profile alerts up -d --build alert-notifier`.
+High/critical incidents are sent once per incident ID; pending delivery state
+is retained in Postgres, and Kafka offsets are committed only after processing.
+Do not put a webhook URL in source control or CI logs.
+
+Run the Kafka -> ingestion -> TimescaleDB -> API smoke test after the required
+services and topics are ready: `npm run test:e2e`. It publishes unique metric
+and log events, waits for persistence and API visibility, then deletes its
+test rows. Run `npm run test:coverage` for the configured 70% line coverage
+gate across the test-loaded simulator, ingestion, detector, incident logic,
+RCA, and alert core modules.
+
+Load-test a running local Compose pipeline with:
+
+```powershell
+npm run load-test -- --services=4 --metrics-per-service-per-second=25 --duration-seconds=30
+```
+
+The producer emits one metric and one log per sample. `--services` selects 1-4
+known services; the rate is per service. The script reports measured Kafka
+events/second, p95 event-time-to-DB-insert latency (`inserted_at - time`),
+ingestion consumer lag before/after, and sampled peak CPU/memory for Kafka,
+TimescaleDB, ingestion, incident service, API, and dashboard containers
+(excluding optional LLM/ML workers). It
+writes a Markdown result under `load-test-results/`. The added
+`db/migrations/001-ingest-timestamps-and-notifications.sql` migration is
+required for existing databases; fresh databases get these columns from
+`db/init.sql`.
+
 Run `npm run incident-service` to consume anomalies, group same-service events
 within 2 minutes, and publish incident updates. Silence closure defaults to 5
 minutes and is configurable with `INCIDENT_SILENCE_MINUTES`. Context includes
@@ -120,17 +157,26 @@ then start Kafka/TimescaleDB and the Ollama container:
 docker compose up -d --wait kafka timescaledb
 docker compose --profile rca up -d ollama
 docker compose exec ollama ollama pull llama3.2:3b
-docker compose up -d --build incident-service
+docker compose up -d --build ingestion incident-service
 docker compose --profile rca up -d --build rca-worker
 ```
 
 The RCA worker validates JSON and retries invalid responses twice. Failed LLM
 jobs remain persisted with exponential retry backoff; successful results set
 `rca_status='done'`. Set `LLM_MODEL`, `RCA_TIMEOUT_MS`, and `RCA_GROUP_ID` to
-adjust local model, timeout, and consumer group. `npm run rca-evaluate -- 20`
-runs RCA against up to 20 recent ground-truth faults with matching incidents
-and prints label-match accuracy and examples. Evaluation accuracy has not yet
-been measured against a completed live run.
+adjust local model, timeout, and consumer group. The default local inference
+timeout is 300 seconds because CPU inference can take longer for large incident
+contexts; malformed JSON/schema responses get two additional attempts, while
+timeouts and connection errors go directly to persisted job backoff. The
+Ollama port is exposed only on host loopback for the host-side evaluator.
+Before measuring RCA, run
+`npm run anomaly-detector` and `npm run simulator -- --no-faults` for at least
+10 minutes to establish recent metrics and a baseline, then start fault
+simulation. `npm run rca-evaluate -- 20` runs RCA for up to 20 recent
+ground-truth faults that have a matching incident, reusing completed results
+and reporting unmatched faults separately. It prints label-match
+accuracy/examples. The initial live result was 0/20; re-evaluate after a
+baseline-backed capture.
 
 Python 3.11 setup: `python -m pip install -r ml-worker/requirements.txt`.
 Capture 60-120 minutes of clean metrics by running simulator and exporter in
@@ -184,17 +230,74 @@ The script tests restart, a 30-second DB outage, duplicates, and invalid-event
 DLQ handling with SQL checks. It uses an isolated consumer group, verifies DLQ
 headers, and restores prior simulator and ingestion states.
 
+### Phase 7: Fastify API
+
+Start the API with Kafka and TimescaleDB:
+
+```powershell
+docker compose up -d --build api
+docker compose ps api
+Invoke-RestMethod http://localhost:3000/health
+npm run test:api
+```
+
+Swagger UI is at `http://localhost:3000/docs`; OpenAPI JSON is at
+`/docs/json`. CORS allows `CORS_ORIGINS` (default `http://localhost:5173`),
+and requests are rate-limited per client IP. The API image uses Node 22 to
+match the Fastify Swagger/static dependency engines.
+
+Endpoints: `/services` returns service health and dependency edges; `/metrics`
+uses Timescale `time_bucket` (1m, 5m, 15m, or 1h buckets) and accepts optional
+`service`, `from`, and `to` filters; `/incidents` supports `status`, `severity`,
+`service`, `page`, and `limit` (maximum 100); `/incidents/:id` includes context,
+RCA, and up to 100 logs; `POST /incidents/:id/analyze` persists/restarts an RCA
+job for the worker; `PATCH /incidents/:id` accepts `acknowledged` or `resolved`.
+`/ws/live` validates Kafka `metrics` and `incidents` events and broadcasts
+`{type:"metric",data:...}` or `{type:"incident",data:...}`. Vitest integration
+tests use Fastify injection and cover the WebSocket hub.
+
+### Phase 8: dashboard
+
+Start the API and dashboard (the dashboard image builds the Vite app and serves
+it through nginx):
+
+```powershell
+docker compose up -d --build --wait api dashboard simulator ingestion incident-service
+Invoke-WebRequest http://localhost:5173/
+Invoke-RestMethod http://localhost:5173/api/health
+npm run build
+npm run test:api
+```
+
+Open `http://localhost:5173/`. The live page plots latency, CPU, and error
+rate per service, marks detected anomaly buckets in red, streams metrics and
+incident notifications over `/ws/live`, and polls the API while disconnected.
+The simulator and ingestion service keep charts populated; run
+`npm run anomaly-detector` in a separate terminal to publish anomaly markers.
+The incidents page filters and sorts paginated incidents. Incident detail shows
+the event window, metric chart, logs, RCA, and controls to queue analysis or
+change status. For local Vite development, run `npm run dev --workspace
+@opspulse/dashboard`; Vite proxies API and WebSocket traffic to port 3000.
+`DASHBOARD_PORT` (default 5173) configures the Compose host port.
+
+For a single-instance AWS demo deployment, use the security group, secrets,
+restart-policy, migration, and update guidance in
+[`docs/deployment-aws-ec2.md`](docs/deployment-aws-ec2.md). A `t3.medium` is a
+small demo target; the guide keeps model inference/training and sustained load
+off that host by default.
+
 ## 9. Env vars (names only)
 
 Environment variable names:
 
-- App: `NODE_ENV`, `PORT`, `KAFKA_BROKERS`, `DATABASE_URL`, `ML_MODEL_PATH`,
+- App: `NODE_ENV`, `PORT`, `API_PORT`, `CORS_ORIGINS`, `KAFKA_BROKERS`, `DATABASE_URL`, `ML_MODEL_PATH`,
   `LLM_BASE_URL`, `LLM_MODEL`, `RCA_TIMEOUT_MS`, `RCA_GROUP_ID`,
   `INGESTION_GROUP_ID`, `INGESTION_PORT`,
   `ANOMALY_DETECTOR_GROUP_ID`, `ZSCORE_THRESHOLD`, `ZSCORE_MIN_SAMPLES`,
-  `INCIDENT_GROUP_ID`, `INCIDENT_SILENCE_MINUTES`,
+  `INCIDENT_GROUP_ID`, `INCIDENT_SILENCE_MINUTES`, `DASHBOARD_PORT`,
   `ML_WORKER_GROUP_ID`, `ML_CONTAMINATION`, `EVENTS_PER_SEC`,
-  `FAULT_FREQUENCY_SECONDS`, `SIMULATOR_SEED`.
+  `FAULT_FREQUENCY_SECONDS`, `SIMULATOR_SEED`, `ALERT_GROUP_ID`,
+  `SLACK_WEBHOOK_URL`, `SLACK_TIMEOUT_MS`.
 - Kafka: `KAFKA_IMAGE`, `KAFKA_PORT`, `KAFKA_ADVERTISED_HOST`,
   `KAFKA_CLUSTER_ID`, `KAFKA_UI_IMAGE`, `KAFKA_UI_PORT`.
 - Database: `TIMESCALE_IMAGE`, `POSTGRES_DB`, `POSTGRES_USER`,
@@ -296,16 +399,39 @@ expecting the init script to rerun.
 
 ## 13. Known issues
 
-- Incident/RCA/API/dashboard and deployment remain; PostgreSQL 5432 may conflict; Node 20 is untested.
+- PostgreSQL 5432 may conflict; Node 20 is untested.
+- Dashboard build reports a 709 kB JavaScript chunk (208 kB gzip); it is a
+  performance warning only. The local database currently has no metrics in
+  the latest six-hour chart window until the simulator is running.
 - Docker init SQL runs only for fresh data directories; later changes need migrations.
 - Kafka 3.9 warns on dotted `.dlq` metrics; topics still create. Metrics are process-local.
 - `.env.example` defaults are provisional; confirm per-service config as phases proceed.
 - No real clean-data training/evaluation run or real precision/recall/F1/false-alert/delay measurements yet.
-- Live RCA evaluation accuracy remains unmeasured until a ground-truth run is captured.
+- First live RCA evaluation: 0/20; inspected incident contexts lacked a recent
+  baseline. Prompt was updated, but revised-prompt accuracy is not measured yet.
 
 ## 14. Results and metrics (for resume)
 
-No application performance results yet. Node 22.17 checks pass (Node 20
+### Phase 9 load baseline
+
+Measured 2026-12-10 on local Windows Docker Desktop, not on an EC2 instance.
+Custom Kafka producer, four supported services, target 25 metric samples per
+service/second for 30 seconds; each metric has one corresponding log.
+
+| Services | Metrics inserted | Total metric + log events | Measured events/second | p95 event-to-DB-insert | Consumer lag before -> after | Peak CPU sum across six pipeline containers | Peak memory across six pipeline containers |
+| -------: | ---------------: | ------------------------: | ---------------------: | ---------------------: | ---------------------------: | ------------------------------------------: | -----------------------------------------: |
+|        4 |            2,860 |                     5,720 |                 183.00 |              403.19 ms |                       0 -> 0 |                                     229.73% |                                  911.3 MiB |
+
+The run lasted 31.26 seconds including producer flush. CPU is the sum of
+container CPU percentages (not host-normalized CPU); memory is the sum of
+sampled container usage. The load-test rows were deleted after collection.
+Full run output: [`load-test-results/8534885d-b25e-477b-bf9e-938441313b7c.md`](load-test-results/8534885d-b25e-477b-bf9e-938441313b7c.md).
+Focused tested core modules report 86.45% lines, 81.84% branches, and 91.11%
+functions with the 70% line-coverage gate enabled. The end-to-end smoke test
+passed against the local Kafka, TimescaleDB, and API containers. These are
+local demo measurements, not an EC2 capacity guarantee.
+
+Node 22.17 checks pass (Node 20
 untested); install audit: 0 vulnerabilities. Phases 1-2 verified; Phase 3
 restart/DB outage/duplicate tests pass (12 rows/topic with replay inserting 0;
 164 consumed, 159 inserted, 40 batches; 80 metrics/logs survived restart, 10
@@ -316,13 +442,11 @@ and detector metrics remain pending.
 
 ## 15. Session log (latest first, max 10 entries)
 
-- 2026-12-09 — Phase 6: local Ollama RCA worker, persisted retries, evaluator, 4 mocked tests; image build passes.
+- 2026-12-10 - Phase 9: persistent Slack dedupe, load and E2E scripts, 86.45% focused core coverage, CI, EC2 guide; 48 Node + 6 API tests pass and all 8 Compose images build.
+- 2026-12-10 — Phase 8 dashboard: React/Vite live charts, incident list/detail and RCA actions, typed API client, nginx/Compose entry; build passed, 44 Node + 6 API tests passed, containers healthy, dashboard/API/SPA HTTP checks returned 200.
+- 2026-12-10 — Phase 7 API: Fastify/Zod routes, Timescale downsampling, incident/RCA actions, Kafka WebSocket feed, OpenAPI, CORS/rate limits; 6 Vitest tests and Docker HTTP checks pass.
+- 2026-12-10 — Phase 6 RCA debug: traced 30-second cancellations, set 300-second default, routed transport failures to persisted backoff, and disabled duplicate SDK retries; 44 tests pass, Docker worker runs, evaluation 1/7 matched with 13 unmatched.
 - 2026-12-09 — Phase 5: incident grouping, severity, context, outbox, container, and tests.
 - 2026-12-09 — Phase 4c: evaluator and 8 new tests; no real capture yet.
 - 2026-12-09 — Phase 4b: ML exporter, shared features, training and worker; 8 tests pass.
 - 2026-12-09 — Phase 4a: rolling z-score; 37 tests and live Kafka smoke pass.
-- 2026-12-09 — Phase 3 Task 6: failure test suite and SQL assertions pass.
-- 2026-12-09 — Phase 3 Task 5: Node images and live Compose smoke pass.
-- 2026-12-09 — Phase 3 Task 4: health/metrics; 32 tests and DB health pass.
-- 2026-12-09 — Phase 3 Task 3: DLQ, retries, manual commits; 29 tests pass.
-- 2026-12-09 — Phase 3 Tasks 1-2: producer/validation/batching; 24 tests pass.

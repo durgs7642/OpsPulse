@@ -3,21 +3,28 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "tsc -b tsconfig.json",
-    "typecheck": "tsc -b tsconfig.json --noEmit",
+    "build": "tsc -b tsconfig.json && npm run build --workspace @opspulse/dashboard",
+    "typecheck": "tsc -b tsconfig.json --noEmit && npm run typecheck --workspace @opspulse/dashboard",
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "test": "npm run build && node --test services/simulator/test/generators.test.mjs services/ingestion/test/ingestion.test.mjs services/anomaly-detector/test/zscore.test.mjs services/incident-service/test/incident.test.mjs services/rca-worker/test/rca.test.mjs",
+    "test": "npm run build && node --test services/simulator/test/generators.test.mjs services/ingestion/test/ingestion.test.mjs services/anomaly-detector/test/zscore.test.mjs services/incident-service/test/incident.test.mjs services/alert-notifier/test/notifier.test.mjs services/rca-worker/test/rca.test.mjs && npm run test:api",
+    "test:coverage": "npm run build && node --test --experimental-test-coverage --test-coverage-lines=70 --test-coverage-include=\"services/*/dist/*.js\" --test-coverage-exclude=\"services/incident-service/dist/index.js\" services/simulator/test/generators.test.mjs services/ingestion/test/ingestion.test.mjs services/anomaly-detector/test/zscore.test.mjs services/incident-service/test/incident.test.mjs services/alert-notifier/test/notifier.test.mjs services/rca-worker/test/rca.test.mjs",
+    "test:e2e": "node --env-file=.env scripts/e2e-smoke.mjs",
+    "load-test": "node --env-file=.env scripts/load-test.mjs",
+    "test:api": "vitest run --pool=threads services/api/test",
     "test:ingestion-failures": "node --env-file=.env scripts/test-ingestion-failures.mjs",
     "anomaly-detector": "node --env-file=.env ./services/anomaly-detector/dist/index.js",
     "incident-service": "node --env-file=.env ./services/incident-service/dist/index.js",
+    "alert-notifier": "node --env-file=.env ./services/alert-notifier/dist/index.js",
     "rca-worker": "node --env-file=.env ./services/rca-worker/dist/index.js",
     "rca-evaluate": "node --env-file=.env ./services/rca-worker/dist/evaluate.js",
+    "api": "node --env-file=.env ./services/api/dist/index.js",
     "simulator": "node --env-file=.env ./services/simulator/dist/index.js",
     "topics:create": "node ./scripts/create-kafka-topics.mjs"
   },
   "workspaces": [
+    "dashboard",
     "shared",
     "services/*"
   ],
@@ -27,6 +34,7 @@
     "eslint": "^10.16.0",
     "prettier": "^3.10.2",
     "typescript": "^6.0.3",
-    "typescript-eslint": "^8.74.0"
+    "typescript-eslint": "^8.74.0",
+    "vitest": "^5.1.2"
   }
 }
