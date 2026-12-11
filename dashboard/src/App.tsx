@@ -46,24 +46,36 @@ function AppLayout() {
     <div className="app-shell">
       <aside className="sidebar">
         <Link className="brand" to="/">
-          <span className="brand-mark">O</span>
+          <span className="brand-mark">⚡</span>
           <span>OpsPulse</span>
         </Link>
-        <div className="workspace-label">OBSERVABILITY</div>
+        <div className="workspace-label">Observability</div>
         <nav className="side-nav" aria-label="Main navigation">
           <NavLink
             to="/"
             end
             className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}
           >
-            <span className="nav-icon">◫</span> Live dashboard
+            <span className="nav-icon">▦</span> Live Dashboard
           </NavLink>
           <NavLink
             to="/incidents"
             className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}
           >
-            <span className="nav-icon">◇</span> Incidents
+            <span className="nav-icon">⚠</span> Incidents
           </NavLink>
+        </nav>
+        <div className="workspace-label">Developer Tools</div>
+        <nav className="side-nav" aria-label="Developer tools">
+          <a
+            href="http://localhost:8080"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="nav-link"
+          >
+            <span className="nav-icon">⇄</span> Kafka UI
+            <span className="nav-ext-icon">↗</span>
+          </a>
         </nav>
         <div className="sidebar-bottom">
           <span className="pulse-dot" /> Local environment
@@ -72,10 +84,10 @@ function AppLayout() {
       <main className="main-panel">
         <header className="topbar">
           <div className="breadcrumb">
-            OpsPulse <span>/</span> Reliability center
+            OpsPulse <span>/</span> Reliability Center
           </div>
           <div className="topbar-right">
-            <span className="topbar-dot" /> System monitor
+            <span className="topbar-dot" /> System Monitor
           </div>
         </header>
         <div className="page-content">
